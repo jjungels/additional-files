@@ -57,7 +57,7 @@ cat DC11_gene_list.txt | sed -E 's/.g[0-9]*|-[0-9]*$|_[0-9]*//g' | uniq > DC11_g
 #run sequences obtained from (2) through Vardom (https://services.healthtech.dtu.dk/services/VarDom-1.0)
 #on output page, right click on 'Domains' link, then select 'Copy link', e.g.:
 
-vardom_link="https://services.healthtech.dtu.dk/services/VarDom-1.0/tmp/6B16D2E90030DAB2CD8784D1/dom.hmmpfam.seqIdKeys"
+vardom_link=".../dom.hmmpfam.seqIdKeys"
 
 #download file from Vardom 
 curl -o DC11.vardom.results.txt $vardom_link
