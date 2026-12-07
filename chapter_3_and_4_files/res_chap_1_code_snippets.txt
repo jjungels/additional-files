@@ -1,0 +1,221 @@
+#### chapters 3 and 4 code snippets ###
+
+########################################
+###domain cassette definitions and database files
+
+#definitions of DCs:
+
+DC11="DBLa1.8-(CIDRb2|CIDRg3)-DBLg7"
+DC15="DBLa1.2-CIDRa1.5"
+DC16="(DBLa1.5|DBLa1.6)-(CIDRd1|CIDRd2)|DBLa1.6-CIDRg3|DBLa1.6-CIDRg6"
+DC8="(DBLa1.2|DBLa2)-(CIDRa1.1|CIDRa1.8)-DBLb12-(DBLg4|DBLg6)"
+
+DC11_2="DBLa-(CIDRb|CIDRg)-DBLg"
+DC15_2="DBLa-CIDRa"
+DC16_2="DBLa-CIDRd-|DBLa-CIDRg"
+DC8_2="DBLa-CIDRa-DBLb-DBLg"
+
+#databases used for search:
+# varDB: varDB.fulldataset.Domains_per_Gene.txt (available at https://ftp.sanger.ac.uk/pub/project/pathogens/Plasmodium/falciparum/PF3K/varDB/FullDataset/)
+# megaDB: Version4add.SubDomains.List.Subdomains.Association.txt (available at https://github.com/ThomasDOtto/varDB/tree/master/Datasets/Additional755)
+# PlasmoDB: sequences were extracted with bedtools from the PacBio.domains.txt (available at https://github.com/GCJMackenzie/Varia/tree/master/Varia1_6/domains) and from PlasmoDB (https://plasmodb.org/)
+
+#repeat the analysis below for each database (except where indicated), for all 4 domain cassettes
+
+
+########################################
+
+###(1) search architectures in the databases (e.g. for DC11, repeat for megaDB and PlasmoDB)
+
+cat arc_list.txt | grep -E "$DC11" > all_DC11_arcs_no_names.txt #extract arcs first
+
+grep -wf  all_DC11_arcs_no_names.txt arc_list.txt | sort > all_DC11_matched_pattern.txt #then match arcs with gene names
+
+
+#the full varDB database only has domain classes defined, so adapt work flow
+
+cat arc_list_varDB.txt | grep -E "$DC11_2" > all_DC11_arcs_no_names_varDB.txt #use DC11_2 definition here (only domain classes defined)
+
+grep -wf  all_DC11_arcs_no_names_varDB.txt arc_list_varDB.txt | grep -vE '^\.' | sort >  all_DC11_matched_pattern_varDB.txt #match arcs with gene names and remove genes without IDs
+
+
+########################################
+
+###(2) extract amino acid sequences from all databases based on the extracted arcs (repeat for varDB, megaDB and PlasmoDB)
+
+seqtk subseq megaDB_aa_seq_database.fasta <(cat all_DC11_matched_pattern.txt | cut -f 1) > all_DC11_sequences.fasta
+
+#extract gene IDs and genomes separately:
+cat all_DC11_sequences.fasta |  egrep -o '>[^ ]* ' | sed 's/>//g' | sort > DC11_gene_list.txt
+cat DC11_gene_list.txt | sed -E 's/.g[0-9]*|-[0-9]*$|_[0-9]*//g' | uniq > DC11_genome_list.txt
+
+
+########################################
+
+###(3) extract domains from amino acid seqs
+
+#run sequences obtained from (2) through Vardom (https://services.healthtech.dtu.dk/services/VarDom-1.0)
+#on output page, right click on 'Domains' link, then select 'Copy link', e.g.:
+
+vardom_link="https://services.healthtech.dtu.dk/services/VarDom-1.0/tmp/6B16D2E90030DAB2CD8784D1/dom.hmmpfam.seqIdKeys"
+
+#download file from Vardom 
+curl -o DC11.vardom.results.txt $vardom_link
+
+#get list of PfEMP1 names
+cat DC11.vardom.results.txt | grep '>' | sed 's/>//g' > DC11.PfEMP1.list.txt
+	
+#compile results
+awk -F'\t' '{ if (substr($0, 1, 1) == ">") { seq_name = substr($0, 2)} else { print seq_name"\t"$1"\t"$2"\t"$3} }' DC11.vardom.results.txt > DC11.domains.txt
+
+#remove ATS
+grep -v "ATS" DC11.domains.txt > DC11.merged.aa.domains.no.ats.txt
+
+#merge NTS with DBLa
+awk 'NR > 1 && prev_2 == "NTS" && $2 == "DBLa" && prev_1 == $1 {print $1 "\t" $2 "\t" prev_3 "\t" $4}  {prev=$0; prev_2=$2; prev_1=$1; prev_3=$3}' FS='\t' DC11.merged.aa.domains.no.ats.txt > DC11.merged.aa.domains.newdbla.txt
+
+#remove NTS 
+grep -v "NTS" DC11.merged.aa.domains.no.ats.txt > DC11.merged.aa.domains.no.ats.nts.txt
+
+#merge the file with the new DBLas without NTS
+cat DC11.merged.aa.domains.newdbla.txt DC11.merged.aa.domains.no.ats.nts.txt | sort  -t $'\t' -k1,1 -nk3 | awk '!a[$1 "\t" $2 "\t" $4]++ { print ;}' | sort  -t $'\t' -k1,1 -k3,3nr -k4,4rn | cat > DC11.merged.aa.domains.cleaned.txt
+
+#add domain positions 
+awk -F'\t'  '{print $1}' DC11.merged.aa.domains.cleaned.txt | sort | while read i 
+	do
+		awk -v i=$i 'BEGIN{OFS="\t"; position=1} {if($1==i) {print $1,$2,$3,$4,position; position+=1}}' DC11.merged.aa.domains.cleaned.txt
+	done | sort -u | uniq -u | sort -k1,1 -k3,5n > DC11.merged.aa.domains.cleaned.sort.positions.txt
+
+#add headers
+(echo -e "variant\tdomain\tstart\tend\tposition"; cat DC11.merged.aa.domains.cleaned.sort.positions.txt) > DC11.merged.aa.domains.cleaned.sort.positions.headers.txt
+
+#extract domain sequences (NB: the gene names in the sequences file HAVE to match the gene names in the positions file for the code to work!)
+bedtools getfasta -fi all_DC11_sequences.fasta -bed <(awk -F'\t' '{print $1 "\t" $3 "\t" $4}' DC11.merged.aa.domains.cleaned.sort.positions.txt) -fo DC11.merged.aa.domains.cleaned.sort.positions.sequences.fasta
+
+#add domain class to the name of each domain sequence
+awk -F "\t"  -v i=$i '{printf "%s\n", $1 "\t" $2 "\t" $3 "\t" $4 "\t" $5 "\t" $1":"$3"-"$4 "\t" $1"_"$2"_"$5"_aa"  "\t" $1"_"$3"-"$4"_"$2"_" "\t" $1"_"$3"-"$4 }' DC11.merged.aa.domains.cleaned.sort.positions.txt > DC11.merged.aa.domains.cleaned.sort.positions.newids.txt
+
+#replace new fasta IDs with old ones
+awk -F'\t' '{print $6 "\t" $8}' DC11.merged.aa.domains.cleaned.sort.positions.newids.txt > DC11.merged.aa.domains.cleaned.sort.positions.newids.replacement.txt
+
+#rename the new IDs
+awk 'FNR==NR{a[">"$1]=$2;next} $1 in a{ sub(/>/,">"a[$1]""" |"" ",$1)}1' DC11.merged.aa.domains.cleaned.sort.positions.newids.replacement.txt DC11.merged.aa.domains.cleaned.sort.positions.sequences.fasta | awk -v len=60 -F "/t" '/^>/ {print}; !/^>/ {for (i=1; i<=NF; i++) {printf $(i); if (i % len == 0 || i == NF) printf "\n"}}' | cut -d ' ' -f1 > DC11.merged.aa.domains.cleaned.sort.positions.sequences.mod.fasta
+
+
+########################################
+
+###(4) analyse domain subclasses
+
+#make blast database based on the domains from the normalised varDB domains (available at https://ftp.sanger.ac.uk/pub/project/pathogens/Plasmodium/falciparum/PF3K/varDB/NormalisedDataset/Domains/AA/)
+
+#domains were merged into a 'blast_db.fasta' file prior to creating the BLAST database
+
+makeblastdb -dbtype prot -in blast_db.fasta -out blast_db.fasta -title blast_db.fasta
+
+
+#use the '.newids.txt' and bed file generated in (3)
+domain_seqs="DC11.merged.aa.domains.cleaned.sort.positions.sequences.fasta"
+new_ids="DC11.merged.aa.domains.cleaned.sort.positions.newids.txt"
+	
+#blast sequences of interest against database
+blastp -num_threads 12 -max_hsps 1 -evalue 1e-6 -outfmt "6 qseqid sseqid pident length qlen mismatch gapopen qstart qend sstart send evalue bitscore" -max_target_seqs 10 -db blast_db.fasta -query $domain_seqs > DC11.blast_results.txt 
+
+#sort results and select only hits with >80% alignment of query length
+sort -t$'\t' -k3,3nr DC11.blast_results.txt | awk -F'\t' '{if ($4 >= 0.8*$5) print}' > DC11.blast_80identity_results.sort.txt
+
+#keep only the first hits with the highest %identity for each sequence
+cat DC11.blast_80identity_results.sort.txt | awk '!seen[$1]++' > DC11.blast_80identity_results.sort.unique.txt
+
+#filter out subclasses from the 2nd column
+awk -F"\t" 'NR>0{split($2, a, "_"); print $1 "\t"  a[3] "\t"}' DC11.blast_80identity_results.sort.unique.txt > DC11.blast_subclasses.txt
+
+#join the subclasses file with the new IDs
+join <(awk -F"\t" '{print $8 "\t" $1 "\t" $2 "\t" $3 "\t" $4 "\t" $5 "\t" $6 "\t" $7 "\t" $9}' $new_ids | sort) <(sort DC11.blast_subclasses.txt) > DC11.blast_subclasses_merged.txt
+
+#print out positions only
+awk -F" " '{print $1 "\t" $4 "\t" $5 "\t" $6 "\t" $10}' DC11.blast_subclasses_merged.txt > DC11.blast_subclasses_w_positions.txt
+
+#split the first column and put the name of the protein in the first column (will be useful for next step)
+awk -F"\t" '{split($1, a, "_"); print a[1] "\t" $1 "\t" $2 "\t" $3 "\t" $4 "\t" $5}' DC11.blast_subclasses_w_positions.txt > DC11.blast_subclasses_w_positions_named.txt
+
+#gather all domain subdclasses for each PfEMP1 together to create a subclass architecture file
+cat DC11.blast_subclasses_w_positions_named.txt | sort -t $'\t' -k4,4n | awk 'BEGIN{FS=OFS="\t"}{unique[$1]=(unique[$1]?(unique[$1]"-"$6):($6)); next}END{for (i in unique) print i,unique[i]}' | sort  -t $'\t' -k1,1  > DC11.blast_subclasses_architectures.txt
+
+########################################
+
+###(5) for varDB sequences, do (2), (3) and (4) above. then, using the 'subclasses_architectures.txt' file:
+
+#search correct DC11 architectures within subclass architecture list
+
+cut -f 2 DC11.blast_subclasses_architectures.txt | grep -E "$DC11" > all_DC11_arcs_no_names_varDB_with_subclasses.txt
+
+grep -wf  all_DC11_arcs_no_names_varDB_with_subclasses.txt DC11.blast_subclasses_architectures.txt | sort > all_DC11_matched_pattern_varDB_with_subclasses.txt #grep whole words in original file
+
+#then, again get full length sequences and domain sequences
+
+seqtk subseq varDB_aa_seq_database.fasta <(cat all_DC11_matched_pattern_varDB_with_subclasses.txt | cut -f 1) > all_DC11_sequences_final.fasta
+
+seqtk subseq DC11.merged.aa.domains.cleaned.sort.positions.sequences.fasta <(cat all_DC11_matched_pattern_varDB_with_subclasses.txt | cut -f 1) > all_DC11_sequences_final.fasta
+
+########################################
+
+###(6) normalise dataset with LARSFADIG motifs
+#aim: remove seqs from genomes with 2+ var genes belonging to the same domain cassette, to account for multiclonal isolates (NB: this was not adjusted for multiple domain cassettes at once)
+
+#find genomes with 2+ var genes of the same dc
+
+cat DC11_gene_list.txt | sed -E 's/.g[0-9]*|_[0-9]*//g' | uniq -d > all_twoplus_DC11s_genes.txt 
+
+#determine which genomes have 2+ var genes
+cat all_twoplus_DC11s_genes.txt | while read line
+do
+grep $line varDB_LARSFADIG_table_genomes_only.txt
+done | awk '{print $1}' > twoplus_DC11s_genes_to_keep.txt
+
+grep -v -f twoplus_DC11s_genes_to_keep.txt all_twoplus_DC11s_genes.txt > twoplus_DC11s_genes_to_remove.txt
+
+#remove these variants to create a normalised genome list
+grep -v -f twoplus_DC11s_genes_to_remove.txt DC11_genome_list.txt > normalised_DC11_genome_list.r.txt
+
+#get a normalised gene list:
+cat normalised.DC11_genome_list.txt | while read line 
+do 
+grep "^$line" DC11_gene_list.txt 
+done > normalised.DC11_gene_list.txt
+
+#get normalised full length amino acid sequences and domain sequences
+seqtk subseq all_DC11_sequences.fasta <(cat normalised.DC11_gene_list.txt) > normalised.DC11_aa_sequences_final.fasta
+
+seqtk subseq DC11.merged.aa.domains.cleaned.sort.positions.sequences.fasta <(cat normalised.DC11_gene_list.txt) > normalised.DC11_domain_sequences_final.fasta
+
+
+########################################
+
+###(7) extract metadata
+
+#metadata was extracted from the Pf8 database (https://malariagen.github.io/parasite-data/) and from PlasmoDB (https://plasmodb.org/)
+
+#search genomes in databases 
+cat normalised.DC11_genome_list.txt  | while read line
+do 
+grep "^$line\t" Pf8_metadata.txt| sort | tr '\t' ',' > normalised.DC11_metadata.csv #add name of database
+
+#create another file that contains the genes as well
+cat normalised.DC11_gene_list.txt  | while read line
+do
+	genome=$(echo "$line " | 's/.g[0-9]*|-[0-9]*$|_[0-9]*//g')
+	meta=$(grep $genome normalised.DC11_metadata.txt) 
+	echo -e "$line\t$meta"
+done | tr '\t' ',' > normalised.DC11_metadata_genes.csv
+
+
+
+
+
+
+
+
+
+
+
+
